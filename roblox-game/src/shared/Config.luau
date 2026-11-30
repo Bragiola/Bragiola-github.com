@@ -13,7 +13,7 @@ local Config = {
 	-- Cristaux
 	CrystalValue = 1, -- cristaux gagnés par ramassage
 	CrystalRespawnTime = 8, -- secondes avant réapparition
-	FinishReward = 50, -- bonus à l'arrivée (une fois par partie)
+	FinishReward = 50, -- bonus à chaque arrivée
 
 	-- Chute : en dessous de cette hauteur (le parcours est à 50), retour au point de contrôle
 	VoidHeight = 30,
