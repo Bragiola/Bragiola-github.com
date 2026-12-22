@@ -22,6 +22,11 @@ Toute la carte est générée par script : il n'y a rien à construire à la mai
 | `src/server/Main.server.luau` | Script `Main` | `ServerScriptService` → dossier `Server` |
 | `src/client/HUD.client.luau` | LocalScript `HUD` | `StarterPlayer` → `StarterPlayerScripts` |
 
+## Installation rapide
+
+Ouvre `CristauxCelestes.rbxlx` dans Roblox Studio (**File → Open from File**), puis appuie sur **Play**.
+Après une modification dans `src/`, régénère ce fichier avec `python3 build_place.py`.
+
 ## Installation sans outil (copier-coller dans Studio)
 
 1. Ouvre Roblox Studio et crée une expérience **Baseplate** (ou Classic Baseplate).

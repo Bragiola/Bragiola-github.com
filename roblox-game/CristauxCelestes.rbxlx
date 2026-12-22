@@ -1,0 +1,827 @@
+<roblox version="4"><Item class="Workspace" referent="RBX1"><Properties><string name="Name">Workspace</string></Properties></Item><Item class="Lighting" referent="RBX2"><Properties><string name="Name">Lighting</string><string name="TimeOfDay">17:30:00</string><float name="Brightness">2</float></Properties></Item><Item class="ReplicatedStorage" referent="RBX3"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX4"><Properties><string name="Name">Shared</string></Properties><Item class="ModuleScript" referent="RBX5"><Properties><string name="Name">Config</string><ProtectedString name="Source">--!strict
+-- Réglages partagés du jeu « Cristaux Célestes ».
+-- Modifie ces valeurs pour ajuster la difficulté sans toucher au reste du code.
+
+local Config = {
+	GameTitle = "Cristaux Célestes",
+
+	-- Parcours
+	StageCount = 12, -- nombre d'étapes avant l'arrivée
+	StageLength = 46, -- distance (studs) entre deux points de contrôle
+	StartPosition = Vector3.new(0, 50, 0),
+
+	-- Cristaux
+	CrystalValue = 1, -- cristaux gagnés par ramassage
+	CrystalRespawnTime = 8, -- secondes avant réapparition
+	FinishReward = 50, -- bonus à chaque arrivée
+
+	-- Chute : en dessous de cette hauteur (le parcours est à 50), retour au point de contrôle
+	VoidHeight = 30,
+
+	-- Sauvegarde
+	DataStoreName = "CristauxCelestes_v1",
+	AutoSaveInterval = 120, -- secondes
+
+	-- Noms des RemoteEvents (créés par le serveur)
+	NotifyEventName = "Notify",
+
+	Colors = {
+		Platform = Color3.fromRGB(120, 140, 200),
+		Checkpoint = Color3.fromRGB(80, 220, 140),
+		Lava = Color3.fromRGB(255, 70, 40),
+		Crystal = Color3.fromRGB(110, 220, 255),
+		Mover = Color3.fromRGB(240, 190, 80),
+		Finish = Color3.fromRGB(255, 215, 0),
+	},
+}
+
+return Config
+</ProtectedString></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX6"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Folder" referent="RBX7"><Properties><string name="Name">Server</string></Properties><Item class="ModuleScript" referent="RBX8"><Properties><string name="Name">MapBuilder</string><ProtectedString name="Source">--!strict
+-- Génère tout le parcours par script : aucune construction manuelle dans Studio n'est nécessaire.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local CollectionService = game:GetService("CollectionService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+export type Spinner = {
+	Bar: BasePart,
+	Center: Vector3,
+	Speed: number, -- radians par seconde
+}
+
+export type MapInfo = {
+	Folder: Folder,
+	Spawn: SpawnLocation,
+	Checkpoints: { [number]: BasePart }, -- index = numéro d'étape (0 = départ)
+	Finish: BasePart,
+	Crystals: { BasePart },
+	Lavas: { BasePart },
+	Spinners: { Spinner },
+}
+
+local MapBuilder = {}
+
+local function makePart(parent: Instance, name: string, size: Vector3, position: Vector3, color: Color3): Part
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Anchored = true
+	part.Size = size
+	part.Position = position
+	part.Color = color
+	part.Material = Enum.Material.SmoothPlastic
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.Parent = parent
+	return part
+end
+
+local function addCrystal(info: MapInfo, parent: Instance, position: Vector3)
+	local crystal = makePart(parent, "Crystal", Vector3.new(1.5, 2.5, 1.5), position, Config.Colors.Crystal)
+	crystal.Material = Enum.Material.Neon
+	crystal.CanCollide = false
+	crystal.CastShadow = false
+	crystal.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(45))
+	crystal:SetAttribute("Active", true)
+
+	local light = Instance.new("PointLight")
+	light.Color = Config.Colors.Crystal
+	light.Range = 8
+	light.Brightness = 1.5
+	light.Parent = crystal
+
+	CollectionService:AddTag(crystal, "Crystal")
+	table.insert(info.Crystals, crystal)
+end
+
+local function addLava(info: MapInfo, parent: Instance, size: Vector3, position: Vector3)
+	local lava = makePart(parent, "Lava", size, position, Config.Colors.Lava)
+	lava.Material = Enum.Material.Neon
+	table.insert(info.Lavas, lava)
+end
+
+-- Étape « sauts » : petites plateformes à hauteur variable.
+local function buildJumps(info: MapInfo, parent: Instance, x0: number, y: number)
+	local offsets = { 11, 18, 25, 32 }
+	local heights = { 1, 2, 1, 0 }
+	for index, offset in ipairs(offsets) do
+		makePart(parent, "Jump", Vector3.new(5, 1, 5), Vector3.new(x0 + offset, y + heights[index], 0), Config.Colors.Platform)
+	end
+	addCrystal(info, parent, Vector3.new(x0 + 25, y + 1 + 3, 0))
+end
+
+-- Étape « lave » : un long sol traversé par des bandes de lave à sauter.
+local function buildLava(info: MapInfo, parent: Instance, x0: number, y: number)
+	makePart(parent, "LavaFloor", Vector3.new(34, 1, 10), Vector3.new(x0 + 23, y, 0), Config.Colors.Platform)
+	for _, offset in ipairs({ 12, 19, 26, 33 }) do
+		addLava(info, parent, Vector3.new(3, 0.4, 10), Vector3.new(x0 + offset, y + 0.7, 0))
+	end
+	addCrystal(info, parent, Vector3.new(x0 + 15.5, y + 3, 0))
+	addCrystal(info, parent, Vector3.new(x0 + 29.5, y + 3, 0))
+end
+
+-- Étape « ascenseurs » : plateformes qui montent et descendent.
+local function buildMovers(info: MapInfo, parent: Instance, x0: number, y: number)
+	for index, offset in ipairs({ 12, 23, 34 }) do
+		local position = Vector3.new(x0 + offset, y, 0)
+		local mover = makePart(parent, "Mover", Vector3.new(7, 1, 7), position, Config.Colors.Mover)
+		mover.Material = Enum.Material.Metal
+
+		local amplitude = 5
+		local direction = if index % 2 == 0 then -1 else 1
+		mover.Position = position - Vector3.new(0, amplitude * direction, 0)
+		local tweenInfo = TweenInfo.new(2.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+		local tween = TweenService:Create(mover, tweenInfo, { Position = position + Vector3.new(0, amplitude * direction, 0) })
+		tween:Play()
+	end
+	addCrystal(info, parent, Vector3.new(x0 + 23, y + 9, 0))
+end
+
+-- Étape « tourniquet » : une barre de lave tourne au ras du sol, il faut sauter par-dessus.
+local function buildSpinner(info: MapInfo, parent: Instance, x0: number, y: number)
+	makePart(parent, "SpinnerFloor", Vector3.new(34, 1, 14), Vector3.new(x0 + 23, y, 0), Config.Colors.Platform)
+
+	local center = Vector3.new(x0 + 23, y + 1.5, 0)
+	local pillar = makePart(parent, "Pillar", Vector3.new(3, 2, 2), Vector3.new(center.X, y + 2, 0), Config.Colors.Mover)
+	pillar.Shape = Enum.PartType.Cylinder
+	pillar.CFrame = CFrame.new(pillar.Position) * CFrame.Angles(0, 0, math.rad(90))
+
+	local bar = makePart(parent, "SpinnerBar", Vector3.new(13, 1, 1), center, Config.Colors.Lava)
+	bar.Material = Enum.Material.Neon
+	bar.CanCollide = false
+
+	local speed = 1.6 + (x0 / Config.StageLength) * 0.08 -- un peu plus rapide à chaque fois
+	table.insert(info.Spinners, { Bar = bar, Center = center, Speed = speed })
+	addCrystal(info, parent, Vector3.new(x0 + 23, y + 6.5, 0))
+end
+
+local builders = { buildJumps, buildLava, buildMovers, buildSpinner }
+
+local function makeCheckpoint(parent: Instance, stage: number, position: Vector3): Part
+	local checkpoint = makePart(parent, "Checkpoint" .. stage, Vector3.new(12, 1, 12), position, Config.Colors.Checkpoint)
+	checkpoint:SetAttribute("Stage", stage)
+
+	local gui = Instance.new("SurfaceGui")
+	gui.Face = Enum.NormalId.Top
+	gui.CanvasSize = Vector2.new(240, 240)
+	gui.Parent = checkpoint
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Text = tostring(stage)
+	label.TextScaled = true
+	label.Font = Enum.Font.FredokaOne
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextTransparency = 0.3
+	label.Parent = gui
+
+	return checkpoint
+end
+
+function MapBuilder.Build(): MapInfo
+	local old = Workspace:FindFirstChild("Parcours")
+	if old then
+		old:Destroy()
+	end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Parcours"
+
+	local start = Config.StartPosition
+	local y = start.Y
+
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Depart"
+	spawn.Anchored = true
+	spawn.Size = Vector3.new(12, 1, 12)
+	spawn.Position = start
+	spawn.Neutral = true
+	spawn.Duration = 0 -- pas de bouclier de protection
+	spawn.Color = Config.Colors.Checkpoint
+	spawn.Material = Enum.Material.SmoothPlastic
+	spawn.Parent = folder
+
+	local info: MapInfo = {
+		Folder = folder,
+		Spawn = spawn,
+		Checkpoints = { [0] = spawn },
+		Finish = spawn, -- remplacé plus bas
+		Crystals = {},
+		Lavas = {},
+		Spinners = {},
+	}
+
+	for stage = 1, Config.StageCount do
+		local x0 = start.X + (stage - 1) * Config.StageLength
+		local builder = builders[((stage - 1) % #builders) + 1]
+		builder(info, folder, x0, y)
+		info.Checkpoints[stage] = makeCheckpoint(folder, stage, Vector3.new(start.X + stage * Config.StageLength, y, 0))
+	end
+
+	local finishX = start.X + (Config.StageCount + 1) * Config.StageLength
+	-- Pont vers l'arrivée
+	makePart(folder, "Bridge", Vector3.new(Config.StageLength - 12, 1, 6), Vector3.new(finishX - Config.StageLength / 2, y, 0), Config.Colors.Platform)
+
+	local finish = makePart(folder, "Arrivee", Vector3.new(16, 1, 16), Vector3.new(finishX + 2, y, 0), Config.Colors.Finish)
+	finish.Material = Enum.Material.Neon
+	info.Finish = finish
+
+	local sparkles = Instance.new("Sparkles")
+	sparkles.SparkleColor = Config.Colors.Finish
+	sparkles.Parent = finish
+
+	folder.Parent = Workspace
+	return info
+end
+
+return MapBuilder
+</ProtectedString></Properties></Item><Item class="Script" referent="RBX9"><Properties><string name="Name">Main</string><ProtectedString name="Source">--!strict
+-- Logique serveur : statistiques, sauvegarde, points de contrôle, cristaux, pièges et arrivée.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local DataStoreService = game:GetService("DataStoreService")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local MapBuilder = require((script.Parent :: Instance):WaitForChild("MapBuilder"))
+
+Players.RespawnTime = 2
+
+-- RemoteEvent utilisé pour afficher des messages chez un joueur
+local notifyEvent = Instance.new("RemoteEvent")
+notifyEvent.Name = Config.NotifyEventName
+notifyEvent.Parent = ReplicatedStorage
+
+local map = MapBuilder.Build()
+
+---------------------------------------------------------------------------
+-- Sauvegarde
+---------------------------------------------------------------------------
+
+type SaveData = {
+	Crystals: number,
+	Stage: number,
+	Wins: number,
+}
+
+local dataStore: DataStore? = nil
+do
+	local ok, result = pcall(function()
+		return DataStoreService:GetDataStore(Config.DataStoreName)
+	end)
+	if ok then
+		dataStore = result
+	else
+		warn("[Cristaux] Sauvegarde indisponible (publie le jeu et active l'accès API dans Studio) :", result)
+	end
+end
+
+-- Joueurs dont les données ont bien été chargées : on ne sauvegarde qu'eux,
+-- pour ne jamais écraser une vraie sauvegarde par des zéros après un échec de chargement.
+local loaded: { [Player]: boolean } = {}
+
+local function keyFor(player: Player): string
+	return "joueur_" .. player.UserId
+end
+
+local function loadData(player: Player): (boolean, SaveData?)
+	local store = dataStore
+	if not store then
+		return false, nil
+	end
+	-- Dans Studio, un seul essai : inutile de faire patienter si l'accès API est désactivé
+	local attempts = if RunService:IsStudio() then 1 else 3
+	for attempt = 1, attempts do
+		local ok, result = pcall(function()
+			return store:GetAsync(keyFor(player))
+		end)
+		if ok then
+			if type(result) == "table" then
+				return true, {
+					Crystals = tonumber(result.Crystals) or 0,
+					Stage = tonumber(result.Stage) or 0,
+					Wins = tonumber(result.Wins) or 0,
+				}
+			end
+			return true, nil -- nouveau joueur
+		end
+		warn(("[Cristaux] Échec du chargement (essai %d) : %s"):format(attempt, tostring(result)))
+		if attempt &lt; attempts then
+			task.wait(attempt)
+		end
+	end
+	return false, nil
+end
+
+local function getStat(player: Player, name: string): IntValue?
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if not leaderstats then
+		return nil
+	end
+	local value = leaderstats:FindFirstChild(name)
+	if value and value:IsA("IntValue") then
+		return value
+	end
+	return nil
+end
+
+local function saveData(player: Player)
+	local store = dataStore
+	if not store or not loaded[player] then
+		return
+	end
+	local crystals = getStat(player, "Cristaux")
+	local stage = getStat(player, "Etape")
+	local wins = getStat(player, "Victoires")
+	if not (crystals and stage and wins) then
+		return
+	end
+	local data: SaveData = { Crystals = crystals.Value, Stage = stage.Value, Wins = wins.Value }
+	local ok, err = pcall(function()
+		store:SetAsync(keyFor(player), data)
+	end)
+	if not ok then
+		warn("[Cristaux] Échec de la sauvegarde :", err)
+	end
+end
+
+---------------------------------------------------------------------------
+-- Joueurs
+---------------------------------------------------------------------------
+
+local function notify(player: Player, message: string)
+	notifyEvent:FireClient(player, message)
+end
+
+local function checkpointCFrame(player: Player): CFrame
+	local stage = getStat(player, "Etape")
+	local index = if stage then math.clamp(stage.Value, 0, Config.StageCount) else 0
+	local part = map.Checkpoints[index] or map.Spawn
+	-- Regarde vers la suite du parcours (+X)
+	local position = part.Position + Vector3.new(0, 4, 0)
+	return CFrame.lookAt(position, position + Vector3.new(1, 0, 0))
+end
+
+local function teleportToCheckpoint(player: Player)
+	local character = player.Character
+	if character and character.Parent then
+		character:PivotTo(checkpointCFrame(player))
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
+	end
+end
+
+local function onCharacterAdded(player: Player, character: Model)
+	character:WaitForChild("HumanoidRootPart")
+	task.wait() -- laisse le moteur placer le personnage avant de le déplacer
+	if player.Character == character then
+		teleportToCheckpoint(player)
+	end
+end
+
+local function onPlayerAdded(player: Player)
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+
+	local crystals = Instance.new("IntValue")
+	crystals.Name = "Cristaux"
+	crystals.Parent = leaderstats
+
+	local stage = Instance.new("IntValue")
+	stage.Name = "Etape"
+	stage.Parent = leaderstats
+
+	local wins = Instance.new("IntValue")
+	wins.Name = "Victoires"
+	wins.Parent = leaderstats
+
+	local ok, data = loadData(player)
+	if not player.Parent then
+		return -- le joueur est parti pendant le chargement
+	end
+	loaded[player] = ok
+	if data then
+		crystals.Value = data.Crystals
+		stage.Value = math.clamp(data.Stage, 0, Config.StageCount)
+		wins.Value = data.Wins
+	end
+	leaderstats.Parent = player
+
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+	local currentCharacter = player.Character
+	if currentCharacter then
+		task.spawn(onCharacterAdded, player, currentCharacter)
+	end
+
+	if stage.Value &gt; 0 then
+		notify(player, ("Bon retour ! Reprise à l'étape %d."):format(stage.Value))
+	else
+		notify(player, "Bienvenue ! Ramasse les cristaux et atteins l'arrivée dorée.")
+	end
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in ipairs(Players:GetPlayers()) do
+	task.spawn(onPlayerAdded, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	saveData(player)
+	loaded[player] = nil
+end)
+
+game:BindToClose(function()
+	if RunService:IsStudio() and not dataStore then
+		return
+	end
+	local threads = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		table.insert(threads, task.spawn(saveData, player))
+	end
+	-- Attend un peu que les sauvegardes se terminent (max ~25 s autorisées par Roblox)
+	local deadline = os.clock() + 20
+	while os.clock() &lt; deadline do
+		local running = false
+		for _, thread in ipairs(threads) do
+			if coroutine.status(thread) ~= "dead" then
+				running = true
+				break
+			end
+		end
+		if not running then
+			break
+		end
+		task.wait(0.2)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(Config.AutoSaveInterval)
+		for _, player in ipairs(Players:GetPlayers()) do
+			task.spawn(saveData, player)
+		end
+	end
+end)
+
+---------------------------------------------------------------------------
+-- Outils de contact
+---------------------------------------------------------------------------
+
+local function playerFromPart(part: BasePart): (Player?, Humanoid?)
+	local model = part:FindFirstAncestorOfClass("Model")
+	if not model then
+		return nil, nil
+	end
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health &lt;= 0 then
+		return nil, nil
+	end
+	return Players:GetPlayerFromCharacter(model), humanoid
+end
+
+local function kill(humanoid: Humanoid)
+	if humanoid.Health &gt; 0 then
+		humanoid.Health = 0
+	end
+end
+
+---------------------------------------------------------------------------
+-- Points de contrôle
+---------------------------------------------------------------------------
+
+for index, checkpoint in pairs(map.Checkpoints) do
+	if index &gt; 0 then
+		checkpoint.Touched:Connect(function(hit)
+			local player = playerFromPart(hit)
+			if not player then
+				return
+			end
+			local stage = getStat(player, "Etape")
+			if stage and index &gt; stage.Value then
+				stage.Value = index
+				notify(player, ("Point de contrôle %d / %d !"):format(index, Config.StageCount))
+			end
+		end)
+	end
+end
+
+---------------------------------------------------------------------------
+-- Cristaux
+---------------------------------------------------------------------------
+
+for _, crystal in ipairs(map.Crystals) do
+	crystal.Touched:Connect(function(hit)
+		if crystal:GetAttribute("Active") ~= true then
+			return
+		end
+		local player = playerFromPart(hit)
+		if not player then
+			return
+		end
+		local crystals = getStat(player, "Cristaux")
+		if not crystals then
+			return
+		end
+
+		crystal:SetAttribute("Active", false)
+		crystal.Transparency = 1
+		local light = crystal:FindFirstChildOfClass("PointLight")
+		if light then
+			light.Enabled = false
+		end
+		crystals.Value += Config.CrystalValue
+
+		task.delay(Config.CrystalRespawnTime, function()
+			crystal.Transparency = 0
+			if light then
+				light.Enabled = true
+			end
+			crystal:SetAttribute("Active", true)
+		end)
+	end)
+end
+
+---------------------------------------------------------------------------
+-- Lave
+---------------------------------------------------------------------------
+
+for _, lava in ipairs(map.Lavas) do
+	lava.Touched:Connect(function(hit)
+		local _, humanoid = playerFromPart(hit)
+		if humanoid then
+			kill(humanoid)
+		end
+	end)
+end
+
+---------------------------------------------------------------------------
+-- Arrivée
+---------------------------------------------------------------------------
+
+local finishing: { [Player]: boolean } = {}
+
+map.Finish.Touched:Connect(function(hit)
+	local player = playerFromPart(hit)
+	if not player or finishing[player] then
+		return
+	end
+	local stage = getStat(player, "Etape")
+	local crystals = getStat(player, "Cristaux")
+	local wins = getStat(player, "Victoires")
+	if not stage or not crystals or not wins then
+		return
+	end
+	-- Il faut être passé par le dernier point de contrôle pour valider la course
+	if stage.Value &lt; Config.StageCount then
+		return
+	end
+	local stageValue: IntValue = stage
+
+	finishing[player] = true
+	crystals.Value += Config.FinishReward
+	wins.Value += 1
+	notify(player, ("BRAVO ! +%d cristaux. Nouvelle course dans 4 secondes..."):format(Config.FinishReward))
+
+	task.delay(4, function()
+		finishing[player] = nil
+		if player.Parent then
+			stageValue.Value = 0
+			teleportToCheckpoint(player)
+		end
+	end)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	finishing[player] = nil
+end)
+
+---------------------------------------------------------------------------
+-- Boucle : tourniquets et chute dans le vide
+---------------------------------------------------------------------------
+
+local overlapParams = OverlapParams.new()
+overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+overlapParams.FilterDescendantsInstances = { map.Folder }
+
+local spinnerAngle = 0
+local voidTimer = 0
+
+RunService.Heartbeat:Connect(function(dt)
+	spinnerAngle += dt
+	for _, spinner in ipairs(map.Spinners) do
+		spinner.Bar.CFrame = CFrame.new(spinner.Center) * CFrame.Angles(0, spinnerAngle * spinner.Speed, 0)
+		for _, part in ipairs(Workspace:GetPartsInPart(spinner.Bar, overlapParams)) do
+			local _, humanoid = playerFromPart(part)
+			if humanoid then
+				kill(humanoid)
+			end
+		end
+	end
+
+	voidTimer += dt
+	if voidTimer &gt;= 0.25 then
+		voidTimer = 0
+		for _, player in ipairs(Players:GetPlayers()) do
+			local character = player.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if root and root:IsA("BasePart") and root.Position.Y &lt; Config.VoidHeight then
+				teleportToCheckpoint(player)
+			end
+		end
+	end
+end)
+
+print(("[Cristaux] %s prêt : %d étapes, %d cristaux."):format(Config.GameTitle, Config.StageCount, #map.Crystals))
+</ProtectedString></Properties></Item></Item></Item><Item class="StarterPlayer" referent="RBX10"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX11"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX12"><Properties><string name="Name">HUD</string><ProtectedString name="Source">--!strict
+-- Interface du joueur : compteur de cristaux, étape en cours, messages, et rotation des cristaux.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local CollectionService = game:GetService("CollectionService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+---------------------------------------------------------------------------
+-- Construction de l'interface
+---------------------------------------------------------------------------
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "CristauxHUD"
+screen.ResetOnSpawn = false
+screen.IgnoreGuiInset = false
+screen.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Name = "Panneau"
+panel.AnchorPoint = Vector2.new(0, 1)
+panel.Position = UDim2.new(0, 16, 1, -16)
+panel.Size = UDim2.fromOffset(220, 92)
+panel.BackgroundColor3 = Color3.fromRGB(20, 24, 40)
+panel.BackgroundTransparency = 0.25
+panel.Parent = screen
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = panel
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Config.Colors.Crystal
+stroke.Thickness = 2
+stroke.Parent = panel
+
+local function makeLabel(name: string, y: number, size: number, color: Color3): TextLabel
+	local label = Instance.new("TextLabel")
+	label.Name = name
+	label.BackgroundTransparency = 1
+	label.Position = UDim2.fromOffset(14, y)
+	label.Size = UDim2.new(1, -28, 0, size)
+	label.Font = Enum.Font.FredokaOne
+	label.TextScaled = true
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextColor3 = color
+	label.Text = ""
+	label.Parent = panel
+	return label
+end
+
+local crystalLabel = makeLabel("Cristaux", 10, 40, Config.Colors.Crystal)
+local stageLabel = makeLabel("Etape", 56, 24, Color3.fromRGB(220, 225, 240))
+
+local toast = Instance.new("TextLabel")
+toast.Name = "Message"
+toast.AnchorPoint = Vector2.new(0.5, 0)
+toast.Position = UDim2.new(0.5, 0, 0, 20)
+toast.Size = UDim2.new(0.6, 0, 0, 48)
+toast.BackgroundColor3 = Color3.fromRGB(20, 24, 40)
+toast.BackgroundTransparency = 1
+toast.TextTransparency = 1
+toast.TextColor3 = Color3.new(1, 1, 1)
+toast.Font = Enum.Font.FredokaOne
+toast.TextScaled = true
+toast.Text = ""
+toast.Parent = screen
+
+local toastCorner = Instance.new("UICorner")
+toastCorner.CornerRadius = UDim.new(0, 12)
+toastCorner.Parent = toast
+
+local toastPadding = Instance.new("UIPadding")
+toastPadding.PaddingLeft = UDim.new(0, 12)
+toastPadding.PaddingRight = UDim.new(0, 12)
+toastPadding.PaddingTop = UDim.new(0, 6)
+toastPadding.PaddingBottom = UDim.new(0, 6)
+toastPadding.Parent = toast
+
+---------------------------------------------------------------------------
+-- Messages du serveur
+---------------------------------------------------------------------------
+
+local toastVersion = 0
+
+local function showMessage(message: string)
+	toastVersion += 1
+	local myVersion = toastVersion
+	toast.Text = message
+
+	local fadeIn = TweenInfo.new(0.25)
+	TweenService:Create(toast, fadeIn, { TextTransparency = 0, BackgroundTransparency = 0.25 }):Play()
+
+	task.delay(3, function()
+		if toastVersion == myVersion then
+			TweenService:Create(toast, TweenInfo.new(0.6), { TextTransparency = 1, BackgroundTransparency = 1 }):Play()
+		end
+	end)
+end
+
+local notifyEvent = ReplicatedStorage:WaitForChild(Config.NotifyEventName)
+if notifyEvent:IsA("RemoteEvent") then
+	notifyEvent.OnClientEvent:Connect(function(message: unknown)
+		if type(message) == "string" then
+			showMessage(message)
+		end
+	end)
+end
+
+---------------------------------------------------------------------------
+-- Statistiques
+---------------------------------------------------------------------------
+
+local leaderstats = player:WaitForChild("leaderstats")
+local crystalsValue = leaderstats:WaitForChild("Cristaux") :: IntValue
+local stageValue = leaderstats:WaitForChild("Etape") :: IntValue
+
+local function refreshCrystals()
+	crystalLabel.Text = "◆ " .. tostring(crystalsValue.Value)
+end
+
+local function refreshStage()
+	if stageValue.Value &gt;= Config.StageCount then
+		stageLabel.Text = "Cap sur l'arrivée !"
+	else
+		stageLabel.Text = ("Étape %d / %d"):format(stageValue.Value, Config.StageCount)
+	end
+end
+
+local lastCrystals = crystalsValue.Value
+crystalsValue.Changed:Connect(function()
+	refreshCrystals()
+	if crystalsValue.Value &gt; lastCrystals then
+		-- Petit « pop » quand on gagne des cristaux
+		crystalLabel.Size = UDim2.new(1, -28, 0, 48)
+		TweenService:Create(crystalLabel, TweenInfo.new(0.25, Enum.EasingStyle.Back), { Size = UDim2.new(1, -28, 0, 40) }):Play()
+	end
+	lastCrystals = crystalsValue.Value
+end)
+stageValue.Changed:Connect(refreshStage)
+refreshCrystals()
+refreshStage()
+
+---------------------------------------------------------------------------
+-- Rotation des cristaux (côté client uniquement, purement visuelle)
+---------------------------------------------------------------------------
+
+local baseCFrames: { [BasePart]: CFrame } = {}
+
+local function track(instance: Instance)
+	if instance:IsA("BasePart") then
+		baseCFrames[instance] = instance.CFrame
+	end
+end
+
+local function untrack(instance: Instance)
+	if instance:IsA("BasePart") then
+		baseCFrames[instance] = nil
+	end
+end
+
+CollectionService:GetInstanceAddedSignal("Crystal"):Connect(track)
+CollectionService:GetInstanceRemovedSignal("Crystal"):Connect(untrack)
+for _, instance in ipairs(CollectionService:GetTagged("Crystal")) do
+	track(instance)
+end
+
+local elapsed = 0
+RunService.RenderStepped:Connect(function(dt)
+	elapsed += dt
+	local spin = CFrame.Angles(0, elapsed * 2, 0)
+	local bob = Vector3.new(0, math.sin(elapsed * 3) * 0.3, 0)
+	for part, base in pairs(baseCFrames) do
+		part.CFrame = (CFrame.new(bob) * CFrame.new(base.Position)) * spin * base.Rotation
+	end
+end)
+</ProtectedString></Properties></Item></Item></Item></roblox>
